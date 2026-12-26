@@ -2,12 +2,21 @@
 const WOW = {
   packs: {}, models: {}, images: {},
   // Cada assets/<nombre>.js llama aquí con su índice y su bloque binario en base64.
-  pack(name, meta, b64) { const s = atob(b64), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); this.packs[name] = { ...meta, buf: b.buffer, textures: [], geos: {}, wait: [] }; },
+  bytes(b64) { const s = atob(b64), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; },
+  pack(name, meta, b64) { this.packs[name] = { ...meta, buf: this.bytes(b64).buffer, textures: [], geos: {}, wait: [] }; },
+  // Los paquetes de más de 25 MiB (límite por archivo del alojamiento) van partidos: meta.parts nombra los trozos que siguen al primero.
+  part(file, b64) { this.chunks[file] = this.bytes(b64); }, chunks: {},
+  async join(p) {
+    const all = [new Uint8Array(p.buf), ...await Promise.all(p.parts.map(async f => { await this.script(f); const c = this.chunks[f]; delete this.chunks[f]; return c; }))];
+    const b = new Uint8Array(all.reduce((n, c) => n + c.length, 0)); let o = 0; for (const c of all) { b.set(c, o); o += c.length; } p.buf = b.buffer;
+  },
+  script(file) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = `assets/${file}.js`; s.onload = ok; s.onerror = () => ko(new Error(`Falta assets/${file}.js`)); document.head.append(s); }); },
   // Inserta el <script> del paquete y espera a que todas sus imágenes estén decodificadas.
   async load(name) {
     if (this.packs[name]?.ready) return this.packs[name].ready;
-    if (!this.packs[name]) await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = `assets/${name}.js`; s.onload = ok; s.onerror = () => ko(new Error(`Falta assets/${name}.js`)); document.head.append(s); });
+    if (!this.packs[name]) await this.script(name);
     const p = this.packs[name]; return p.ready = (async () => {
+      if (p.parts) await this.join(p);
       const img = ([o, n]) => createImageBitmap(new Blob([new Uint8Array(p.buf, o, n)], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       p.textures = await Promise.all(p.tex.map(async t => this.texture(await img(t), t[4], t[5])));
       for (const [k, v] of Object.entries(p.img)) this.images[k] = await img(v);
